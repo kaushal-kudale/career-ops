@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 3. Install Dependencies & Playwright Chromium (for PDF Resumes)
+      - name: 3. Install Dependencies
         run: |
           npm install
 
