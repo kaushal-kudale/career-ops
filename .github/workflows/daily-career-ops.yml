@@ -27,6 +27,7 @@ jobs:
       - name: 3. Install Dependencies & Playwright Chromium (for PDF Resumes)
         run: |
           npm install
+          npm install -g @google/gemini-cli
           npx playwright install --with-deps chromium
 
       - name: 4. Configure rclone for Google Drive Worker
@@ -55,6 +56,8 @@ jobs:
 
       - name: 6. Scan Job Boards & Check Liveness (Zero Tokens)
         run: |
+          node plugins.mjs add keenable || true
+          node plugins.mjs enable keenable --confirm || true
           node scan.mjs --since 30
           # node check-liveness.mjs
           # node dedup-tracker.mjs
@@ -259,7 +262,7 @@ jobs:
       - name: 7. Run Gemini Batch Evaluation & Tailored PDF Generation
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-2.5-flash
+          GEMINI_MODEL: gemini-3.8-flash
         run: |
           # node batch-evaluate-gemini.mjs --limit 10
           # node merge-tracker.mjs
@@ -268,10 +271,11 @@ jobs:
       - name: 8. Run Agentic Workflow (Optional via Official Gemini CLI)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.8-flash
         run: |
           # Uses GEMINI.md and .agents/skills/career-ops/SKILL.md for agentic analysis
-          gemini -p "Read data/applications.md and reports/, then run node analyze-patterns.mjs and write a daily summary of the top 3 roles to data/daily-brief.md" --yolo || true
-
+          gemini -p "Read portals.yml for entries with scan_method: websearch. Fetch each careers_url using curl or Playwright, extract job postings matching title_filter and location_filter, and append new ones to data/pipeline.md." --yolo || true
+          
       - name: 9. Push All Outputs Back to Google Drive
         if: always()
         env:
