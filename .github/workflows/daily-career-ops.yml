@@ -27,8 +27,6 @@ jobs:
       - name: 3. Install Dependencies & Playwright Chromium (for PDF Resumes)
         run: |
           npm install
-          npm install -g @google/gemini-cli
-          npx playwright install --with-deps chromium
 
       - name: 4. Configure rclone for Google Drive Worker
         env:
@@ -59,8 +57,8 @@ jobs:
           node plugins.mjs add keenable || true
           node plugins.mjs enable keenable --confirm || true
           node scan.mjs --since 30
-          # node check-liveness.mjs
-          # node dedup-tracker.mjs
+          node check-liveness.mjs
+          node dedup-tracker.mjs
 
       - name: 6b. Prune Old (>30d) & Sort pipeline.md by Posted Date
         if: ${{ !cancelled() && steps.pull.outcome == 'success' }}
@@ -259,25 +257,7 @@ jobs:
           console.log(`Pruned ${prunedCount} posting(s) older than ${cutoffIso}; sorted ${entries.length} pending listing(s) in ${PIPELINE_PATH}.`);
           EOF
 
-      - name: 7. Run Gemini Batch Evaluation & Tailored PDF Generation
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.8-flash
-        run: |
-          # node batch-evaluate-gemini.mjs --limit 10
-          # node merge-tracker.mjs
-          # node batch-tailor.mjs --min-grade B --apply || true
-
-      - name: 8. Run Agentic Workflow (Optional via Official Gemini CLI)
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.8-flash
-          GEMINI_CLI_TRUST_WORKSPACE: "true"
-        run: |
-          # Uses GEMINI.md and .agents/skills/career-ops/SKILL.md for agentic analysis
-          gemini --skip-trust -p "Read portals.yml for entries with scan_method: websearch. Fetch each careers_url using curl or Playwright, extract job postings matching title_filter and location_filter, and append new ones to data/pipeline.md." --yolo || true
-          
-      - name: 9. Push All Outputs Back to Google Drive
+      - name: 7. Push All Outputs Back to Google Drive
         if: always()
         env:
           RCLONE_CONFIG_GDRIVE_TYPE: drive
