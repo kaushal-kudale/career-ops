@@ -270,7 +270,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           # Uses GEMINI.md and .agents/skills/career-ops/SKILL.md for agentic analysis
-          # gemini -p "Read data/applications.md and reports/, then run node analyze-patterns.mjs and write a daily summary of the top 3 roles to data/daily-brief.md" --yolo || true
+          gemini -p "Read data/applications.md and reports/, then run node analyze-patterns.mjs and write a daily summary of the top 3 roles to data/daily-brief.md" --yolo || true
 
       - name: 9. Push All Outputs Back to Google Drive
         if: always()
