@@ -272,9 +272,10 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: gemini-3.8-flash
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
         run: |
           # Uses GEMINI.md and .agents/skills/career-ops/SKILL.md for agentic analysis
-          gemini -p "Read portals.yml for entries with scan_method: websearch. Fetch each careers_url using curl or Playwright, extract job postings matching title_filter and location_filter, and append new ones to data/pipeline.md." --yolo || true
+          gemini --skip-trust -p "Read portals.yml for entries with scan_method: websearch. Fetch each careers_url using curl or Playwright, extract job postings matching title_filter and location_filter, and append new ones to data/pipeline.md." --yolo || true
           
       - name: 9. Push All Outputs Back to Google Drive
         if: always()
