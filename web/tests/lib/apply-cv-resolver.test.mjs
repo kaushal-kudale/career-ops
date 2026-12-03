@@ -60,6 +60,7 @@ const loaderSrc = [
 register('data:text/javascript,' + encodeURIComponent(loaderSrc), pathToFileURL(WEB_SRC + '/'));
 
 const { resolveTailoredCv } = await import('../../src/lib/apply/cv.ts');
+const { locateTailoredPdf } = await import('../../src/lib/cv-pdf-file.ts');
 const { sortNewestFirst } = await import('../../src/lib/apply/cv-match.mjs');
 const { findReportFile } = await import('../../src/lib/career-ops.ts');
 const { resolvePdfPaths } = await import('../../src/lib/pdf-paths.mjs');
@@ -176,6 +177,107 @@ test('resolveTailoredCv: a real cv-<slug>-*.pdf matches its company', async () =
   });
 });
 
+test('locateTailoredPdf: company fallback serves the styled PDF when a newer ATS sibling exists', async () => {
+  await withFixture(
+    [
+      ['cv-jane-doe-acme-engineer-2026-01-01.pdf', 0],
+      ['cv-jane-doe-acme-engineer-ats-2026-01-01.pdf', 10000],
+    ],
+    async (outputDir) => {
+      const result = await locateTailoredPdf({ n: '', company: 'Acme', application: '', kind: 'cv' });
+      assert.equal('file' in result ? result.file : '', join(outputDir, 'cv-jane-doe-acme-engineer-2026-01-01.pdf'));
+    },
+  );
+});
+
+test('resolveTailoredCv: Apply uploads the styled PDF when an ATS sibling exists, even if that sibling is newer', async () => {
+  await withFixture(
+    [
+      ['cv-jane-doe-acme-engineer-2026-01-01.pdf', 0],
+      ['cv-jane-doe-acme-engineer-ats-2026-01-01.pdf', 10000],
+    ],
+    async (outputDir) => {
+      const result = await resolveTailoredCv('Acme');
+      assert.equal(result, join(outputDir, 'cv-jane-doe-acme-engineer-2026-01-01.pdf'));
+    },
+  );
+});
+
+test('resolveTailoredCv: a styled PDF whose company slug ends in ats still resolves', async () => {
+  await withFixture([['cv-jane-doe-ats-2026-01-01.pdf']], async (outputDir) => {
+    const result = await resolveTailoredCv('Ats');
+    assert.equal(result, join(outputDir, 'cv-jane-doe-ats-2026-01-01.pdf'));
+  });
+});
+
+test('resolveTailoredCv: a lone .ats.pdf is not uploaded as the styled CV', async () => {
+  await withFixture([['cv-jane-doe-acme-engineer-2026-01-01.ats.pdf']], async () => {
+    assert.equal(await resolveTailoredCv('Acme'), null);
+  });
+});
+
+test('resolveTailoredCv: Apply uploads the styled PDF when a newer .ats.pdf exists', async () => {
+  await withFixture(
+    [
+      ['cv-jane-doe-acme-engineer-2026-01-01.pdf', 0],
+      ['cv-jane-doe-acme-engineer-2026-01-01.ats.pdf', 10000],
+    ],
+    async (outputDir) => {
+      const result = await resolveTailoredCv('Acme');
+      assert.equal(result, join(outputDir, 'cv-jane-doe-acme-engineer-2026-01-01.pdf'));
+    },
+  );
+});
+
+test('resolveTailoredCv: a company whose slug ends in ats still resolves when the other company is present', async () => {
+  await withFixture(
+    [
+      ['cv-jane-8-acme-2026-07-26.pdf', 0],
+      ['cv-jane-8-acme-ats-2026-07-26.pdf', 10000],
+    ],
+    async (outputDir) => {
+      assert.equal(await resolveTailoredCv('Acme'), join(outputDir, 'cv-jane-8-acme-2026-07-26.pdf'));
+      assert.equal(await resolveTailoredCv('Acme ATS'), join(outputDir, 'cv-jane-8-acme-ats-2026-07-26.pdf'));
+    },
+  );
+});
+
+test('locateTailoredPdf: a lone .ats.pdf is not served as the styled CV', async () => {
+  await withFixture([['cv-jane-doe-acme-engineer-2026-01-01.ats.pdf']], async () => {
+    const result = await locateTailoredPdf({ n: '', company: 'Acme', application: '', kind: 'cv' });
+    assert.equal('status' in result ? result.status : 0, 404);
+  });
+});
+
+test('resolveTailoredCv: an application number uploads the indexed PDF when an ATS sibling exists', async () => {
+  await withFixture([], async (outputDir) => {
+    const root = dirname(outputDir);
+    mkdirSync(join(root, 'data'));
+    mkdirSync(join(root, 'reports'));
+    writeFileSync(join(root, 'reports', '018-acme-2026-07-01.md'), '# Acme engineer\n');
+    writeFileSync(join(root, 'data', 'applications.md'), [
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|---|',
+      '| 309 | 2026-07-01 | Acme | Engineer | 4.5/5 | Evaluated | | [018](../reports/018-acme-2026-07-01.md) | |',
+    ].join('\n'));
+    writeFileSync(join(root, 'tracker-utils.mjs'), [
+      `export const resolveTrackerPath = () => ${JSON.stringify(join(root, 'data', 'applications.md'))};`,
+      `export const resolvePdfIndexPath = () => ${JSON.stringify(join(root, 'data', 'pdf-index.tsv'))};`,
+    ].join('\n'));
+
+    const styled = 'cv-jane-doe-018-acme-2026-07-26.pdf';
+    const ats = 'cv-jane-doe-018-acme-ats-2026-07-26.pdf';
+    writeFileSync(join(outputDir, styled), 'styled');
+    writeFileSync(join(outputDir, ats), 'ats');
+    writeFileSync(join(root, 'data', 'pdf-index.tsv'), [
+      '# report\tpdf\thtml\tformat\tdate',
+      `018\toutput/${styled}\t\tletter\t2026-07-26`,
+    ].join('\n'));
+
+    assert.equal(await resolveTailoredCv(undefined, '309'), join(outputDir, styled));
+  });
+});
+
 test('resolveTailoredCv: newest match wins when multiple CVs exist for the same company', async () => {
   await withFixture(
     [
@@ -244,4 +346,16 @@ test('sortNewestFirst: drops a directory entry instead of returning it (readdirS
     const result = sortNewestFirst(outputDir, ['exists.pdf', 'cv-not-a-file.pdf']);
     assert.deepEqual(result, [basename(join(outputDir, 'exists.pdf'))]);
   });
+});
+
+test('locateTailoredPdf: company fallback skips a numbered CV made for another report', async () => {
+  await withFixture(
+    [['080-acme-cv-jane-doe-2026-01-02.pdf', 0]],
+    async (outputDir) => {
+      const other = await locateTailoredPdf({ n: '81', company: 'Acme', application: '', kind: 'cv' });
+      assert.ok(!('file' in other), 'report 81 must not be served report 80\'s CV');
+      const own = await locateTailoredPdf({ n: '80', company: 'Acme', application: '', kind: 'cv' });
+      assert.equal('file' in own ? own.file : '', join(outputDir, '080-acme-cv-jane-doe-2026-01-02.pdf'));
+    },
+  );
 });

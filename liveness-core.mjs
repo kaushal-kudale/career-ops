@@ -23,7 +23,11 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
 
 const HARD_EXPIRED_PATTERNS = [
   /job (is )?no longer available/i,
-  /job.*no longer open/i,
+  // "is no longer open" must stay on one sentence of the job copy. "no longer
+  // open to relocation only" is prose about who may apply, not a closed posting,
+  // but "no longer open to applicants" is a closure unless a qualifier narrows it
+  // ("to candidates outside Canada").
+  /\bjob\b[^.!?\n]{0,120}?\b(?:is|was) no longer open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))\b/i,
   // Generalized "filled" signal. The old /position has been filled/ missed the
   // phrasing SPA ATSs (Phenom, e.g. careers.icf.com) inject on a filled req —
   // "the job you are trying to apply for has been filled" — so those pages
@@ -35,8 +39,12 @@ const HARD_EXPIRED_PATTERNS = [
   /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)/i,
   /this job has expired/i,
   /job posting has expired/i,
-  /no longer accepting applications/i,
-  /this (position|role|job) (is )?no longer/i,
+  // "no longer accepting applications from staffing agencies / via email" is
+  // live copy about how to apply, not a closed posting.
+  /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
+  // Closure wording only. The bare /this role no longer/ also read live copy
+  // such as "This role no longer requires on-call" as expired.
+  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|you\b|your\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are
@@ -70,7 +78,10 @@ const HARD_EXPIRED_PATTERNS = [
   // on the subject "the job you are looking for" plus a closed verb, so prose
   // that merely contains the word "closed" never matches.
   /\bthe job you(?:'re| are) (?:looking|searching) for (?:may |might |could )?(?:have |has )?closed\b/i,
-  /applications?\s+(?:(?:have|are|is)\s+)?closed/i,
+  // A trailing "?" makes it a question, not a statement about this posting:
+  // Phenom career sites (Truist) put "Applications closed? Don't see what you're
+  // looking for?" on every search page, so the question form is boilerplate.
+  /applications?\s+(?:(?:have|are|is)\s+)?closed(?!\s*\?)/i,
   // "Was closed on 15 December" is a closure. "Will be closed on", "is to be
   // closed on" and "may be closed on" give a date still ahead, on a posting
   // that is open until then.
@@ -214,6 +225,12 @@ const APPLY_PATTERNS = [
   // Spanish (HiringRoom): "Postularse". The label, not the verb: every HiringRoom
   // posting also links a help article, "¿Cómo me postulo?" ("how do I apply?").
   /\bpostularse\b/i,
+  // Spanish (Computrabajo): "Postularme". Only at the start of the label, like the
+  // Bulgarian noun below: a help link such as "¿Cómo postularme?" is not Apply.
+  // Without it every live Computrabajo posting read no_apply_control and
+  // scan --verify dropped it (16 of 83 on 2026-11-18, most of them infrastructure
+  // roles in Argentina).
+  /^postularme\b/i,
   // Chinese MokaHR and Feishu Jobs detail pages use these exact control texts.
   // Keep them narrow: bare “申请” appears in descriptive prose, while longer
   // labels containing “投递” can be status/history controls rather than Apply.

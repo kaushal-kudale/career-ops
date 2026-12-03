@@ -4,7 +4,7 @@ import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLay
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText } from "lucide-react";
-import type { Application, InboxJob } from "@/lib/career-ops";
+import type { Application, AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { CANONICAL_STATES, scoreNum, scoreTone } from "@/lib/format";
@@ -17,7 +17,8 @@ import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
-import { PIPELINE_TABS, pipelineQuery, pipelineTab, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
+import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
 import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
@@ -26,7 +27,7 @@ import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
 import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
-import { rangeKeys, selectionAfterFailedSave, trackerCommand } from "@/lib/tracker-keys.mjs";
+import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
 import { appliedPromptStale, appliedSelectionToken, appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
 import { SCORE_FLOORS, keepsPendingNames, keepsStoredNames, normalizeView, omissionAfterAttempt, parseViews, removeView, savedViewPayload, upsertView, viewUpdates, viewsForMutation } from "@/lib/pipeline-views.mjs";
 import { trackerEmptyPresentation, trackerEmptyState, type TrackerEmptyState } from "@/lib/tracker-empty-state.mjs";
@@ -37,10 +38,15 @@ import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied"] as const;
+// Two date columns need names that say which date. The keys stay as they are,
+// since saved views and URLs carry them.
+const COLUMN_LABELS: Partial<Record<(typeof SORT_KEYS)[number], string>> = { date: "evaluated", applied: "applied" };
 const VIEWS_KEY = "career-ops:pipeline-views";
 const REMOVAL_WARNING = "This removal is not saved yet. Reloading brings the view back.";
 type SortKey = (typeof SORT_KEYS)[number];
+
+const NO_HIDDEN_ROWS: Record<string, string> = {};
 
 export function PipelineView({
   applications,
@@ -49,6 +55,9 @@ export function PipelineView({
   inboxFitError = null,
   trackerShape = "rows",
   cvRows = [],
+  inboxAges = {},
+  hiddenRows = NO_HIDDEN_ROWS,
+  triage,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -57,6 +66,12 @@ export function PipelineView({
   trackerShape?: "missing" | "empty" | "malformed" | "rows";
   /** Tracker row numbers that have a tailored CV PDF on disk. */
   cvRows?: string[];
+  /** Found, posted, and open facts per pending inbox URL. */
+  inboxAges?: Record<string, AwaitingAge>;
+  /** Tracker rows whose posting is closed, by row number. Listed only on the Discarded and Skip tabs, or with `?closed=1`. */
+  hiddenRows?: Record<string, string>;
+  /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
+  triage?: TriageProfile;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   const params = useSearchParams();
@@ -79,7 +94,7 @@ export function PipelineView({
   const [appliedAsk, setAppliedAsk] = useState<Application[] | null>(null);
   const appliedAskYesRef = useRef<HTMLButtonElement>(null);
   const appliedAskScope = useRef<{ selection: string; cursor: number; cursorKey: string } | null>(null);
-  const [cursor, setCursor] = useState(-1);
+  const [cursorAnchor, setCursorAnchor] = useState({ key: "", index: -1 });
   const [views, setViews] = useState<SavedView[]>([]);
   const [naming, setNaming] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -320,22 +335,72 @@ export function PipelineView({
   }, []);
 
   const query = deferredQ.trim();
+  // Per-row keys the filter and the sort need, built once per row-list change.
+  // Derived inside the filter and the sort comparator instead, every keystroke
+  // rebuilt and lowercased a search string for every row TWICE (`filtered` and
+  // `matchesInAll`) and re-parsed a score cell on each comparison the sort made.
+  // On a tracker of a few thousand rows that measured 21.2 ms per keystroke
+  // against 8.2 ms once per row-list change.
+  //
+  // Keyed by row identity, so a row React has just replaced optimistically
+  // simply misses and falls back to deriving its own — never a stale key.
+  const rowKeys = useMemo(() => {
+    const haystack = new Map<Application, string>();
+    const label = new Map<Application, string>();
+    for (const r of visibleApplications) {
+      haystack.set(r, companySearchText(r).toLowerCase());
+      label.set(r, companyPresentation(r).label);
+    }
+    return { haystack, label };
+  }, [visibleApplications]);
+  const searchTextOf = useCallback(
+    (r: Application) => rowKeys.haystack.get(r) ?? companySearchText(r).toLowerCase(),
+    [rowKeys],
+  );
+  const companyLabelOf = useCallback(
+    (r: Application) => rowKeys.label.get(r) ?? companyPresentation(r).label,
+    [rowKeys],
+  );
+  // Score cells repeat heavily across a tracker ("4.2/5" and friends), so one
+  // cache by cell text serves both the min-score filter and the sort.
+  const scoreOf = useMemo(() => {
+    const cache = new Map<string, number>();
+    return (s: string) => {
+      const cell = s ?? "";
+      let value = cache.get(cell);
+      if (value === undefined) {
+        value = scoreNum(cell);
+        cache.set(cell, value);
+      }
+      return value;
+    };
+  }, []);
+  // Tab counts depend on the row list alone, never on the query or the sort.
+  const showHidden = params.get("closed") === "1";
+  const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
+  const hiddenCounts = useMemo(
+    () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
+    [visibleApplications, hiddenRows],
+  );
+  const needle = query.toLowerCase();
   const matchesFilters = useCallback(
     (r: Application) => {
       if (minFilter != null) {
-        const n = scoreNum(r.score);
+        const n = scoreOf(r.score);
         if (Number.isNaN(n) || n < minFilter) return false;
       }
-      return !query || companySearchText(r).toLowerCase().includes(query.toLowerCase());
+      return !needle || searchTextOf(r).includes(needle);
     },
-    [minFilter, query],
+    [minFilter, needle, scoreOf, searchTextOf],
   );
 
-  const tabRows = useMemo(() => {
+  const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
     if (tab === "ALL") return visibleApplications;
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
   }, [visibleApplications, tab]);
+  const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
+  const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
   const filtered = useMemo(
     () =>
@@ -344,11 +409,15 @@ export function PipelineView({
       sortRows(
         tabRows.filter(matchesFilters),
         { key: sortKey, dir: sortDir },
-        scoreNum,
-        (row) => companyPresentation(row).label,
+        scoreOf,
+        companyLabelOf,
       ) as Application[],
-    [tabRows, matchesFilters, sortKey, sortDir],
+    [tabRows, matchesFilters, sortKey, sortDir, scoreOf, companyLabelOf],
   );
+
+  const filteredKeys = useMemo(() => filtered.map(applicationKey), [filtered]);
+  const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
+  const cursorKey = filteredKeys[cursor] ?? "";
 
   const filtering = query !== "" || minFilter != null;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
@@ -356,13 +425,17 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => visibleApplications.filter(matchesFilters).length,
-    [visibleApplications, matchesFilters],
+    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, hiddenRows, showHidden, matchesFilters],
+  );
+  const hiddenMatches = useMemo(
+    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll],
   );
   const emptyState =
     filtered.length > 0
       ? null
-      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll });
+      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches });
   const searchInput = useRef<HTMLInputElement>(null);
 
   function clearSearch() {
@@ -377,6 +450,7 @@ export function PipelineView({
       query,
       minFilter,
       showAll: () => setParams({ tab: "ALL" }),
+      showHidden: () => setParams({ tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
     });
@@ -454,7 +528,6 @@ export function PipelineView({
     };
   }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection]);
 
-  const filteredKeys = filtered.map(applicationKey);
   const selectedRows = filtered.filter((r) => selected.has(applicationKey(r)));
   const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k));
 
@@ -546,14 +619,13 @@ export function PipelineView({
     void commitStatus(rows, status);
   }
 
-  const keyState = useRef({ visibleTab, filtered, cursor, selectedRows, isPending });
+  const keyState = useRef({ visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending });
   const requestRef = useRef(requestStatus);
   useLayoutEffect(() => {
-    keyState.current = { visibleTab, filtered, cursor, selectedRows, isPending };
+    keyState.current = { visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending };
     requestRef.current = requestStatus;
   });
   const selectionToken = appliedSelectionToken(selectedRows.map((row) => applicationKey(row)));
-  const cursorKey = cursor >= 0 && filtered[cursor] ? applicationKey(filtered[cursor]) : "";
   useEffect(() => {
     if (!appliedAsk || !appliedAskScope.current) return;
     if (!appliedPromptStale({
@@ -597,7 +669,10 @@ export function PipelineView({
       if (command.name === "next" || command.name === "prev") {
         event.preventDefault();
         const delta = command.name === "next" ? 1 : -1;
-        setCursor((index) => moveCursor(index, state.filtered.length, delta));
+        setCursorAnchor((anchor) => {
+          const index = moveCursor(trackerCursorIndex(state.filteredKeys, anchor), state.filteredKeys.length, delta);
+          return { index, key: state.filteredKeys[index] ?? "" };
+        });
         return;
       }
       const rows = state.selectedRows.length > 0
@@ -612,13 +687,13 @@ export function PipelineView({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  // Keyed on the count, not the array. filtered is rebuilt whenever sort or the
-  // optimistic rows change identity, and a state update after each rebuild kept
-  // the deferred search render from finishing.
-  const rowCount = filtered.length;
-  useEffect(() => {
-    setCursor((index) => (rowCount === 0 ? -1 : index < 0 ? index : Math.min(index, rowCount - 1)));
-  }, [rowCount]);
+  // Remember the resolved position for the next fallback. If a row leaves
+  // the tab, anchor to the replacement so it stays selected on later sorts.
+  useLayoutEffect(() => {
+    if (cursor !== cursorAnchor.index || cursorKey !== cursorAnchor.key) {
+      setCursorAnchor({ index: cursor, key: cursorKey });
+    }
+  }, [cursor, cursorKey, cursorAnchor]);
   // Set when j/k moved to a row the window had not mounted. Once that row
   // mounts it is scrolled into view by its real height, which can differ from
   // the spacer's per-row guess.
@@ -640,7 +715,7 @@ export function PipelineView({
     if (top < window.scrollY) window.scrollTo({ top });
     else window.scrollTo({ top: top + rowPx - window.innerHeight });
     // Not keyed on rowPx: a new measurement must not move the page.
-  }, [cursor, visibleTab]);
+  }, [cursor, cursorKey, visibleTab]);
   useLayoutEffect(() => {
     if (!cursorScrollPending.current) return;
     const row = document.querySelector('[data-tracker-cursor="true"]');
@@ -769,8 +844,10 @@ export function PipelineView({
             t === "INBOX"
               ? inboxCount
               : t === "ALL"
-                ? visibleApplications.length
-                : visibleApplications.filter((r) => rowOnPipelineTab(r.status, t)).length;
+                ? listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length
+                : showHidden || !tabHidesRows(t)
+                  ? (tabCounts.get(t) ?? 0)
+                  : (tabCounts.get(t) ?? 0) - (hiddenCounts.get(t) ?? 0);
           if (t === "OTHER" && count === 0 && visibleTab !== "OTHER") return null;
           return (
             <button
@@ -793,6 +870,17 @@ export function PipelineView({
           );
         })}
       </div>
+
+      {tab !== "INBOX" && hiddenOnTab > 0 && (
+        <button
+          type="button"
+          aria-pressed={showHidden}
+          onClick={() => setParams({ closed: showHidden ? null : "1" })}
+          className="mt-2 text-xs text-brand-text underline-offset-2 hover:underline max-sm:min-h-[44px]"
+        >
+          {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
+        </button>
+      )}
 
       <p role="status" className="sr-only">{announcement}</p>
 
@@ -910,7 +998,7 @@ export function PipelineView({
               {inboxFitError && (
                 <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-red-500">{inboxFitError}</p>
               )}
-              <InboxTriage inbox={inbox} />
+              <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} />
               {inbox.length === 0 && <InboxEmpty tracked={visibleApplications.length} />}
             </>
           )}
@@ -925,7 +1013,7 @@ export function PipelineView({
           <table
             aria-label="Tracked applications"
             aria-rowcount={filtered.length + 1}
-            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[32%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[4.75rem]"
+            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr aria-rowindex={1}>
@@ -943,7 +1031,7 @@ export function PipelineView({
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
                       "whitespace-nowrap px-4 py-2.5 font-medium",
-                      k === "date" && "hidden lg:table-cell",
+                      (k === "date" || k === "applied") && "hidden lg:table-cell",
                     )}
                   >
                     <button
@@ -951,7 +1039,7 @@ export function PipelineView({
                       className="inline-flex cursor-pointer select-none items-center gap-1 uppercase tracking-wide hover:text-foreground"
                       onClick={() => setParams({ sort: k, dir: sort.key === k ? sort.dir * -1 : -1 })}
                     >
-                      {k}
+                      {COLUMN_LABELS[k] ?? k}
                       <ChevronsUpDown aria-hidden="true" className="size-3" />
                     </button>
                   </th>
@@ -1128,6 +1216,7 @@ const TrackerRow = memo(function TrackerRow({
         />
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
       <td className="whitespace-nowrap px-4 py-3">
         {hasCv ? (
           <a
@@ -1154,6 +1243,7 @@ function emptyStateView(
     query: string;
     minFilter: number | null;
     showAll: () => void;
+    showHidden: () => void;
     clearSearch: () => void;
     clearMin: () => void;
   },
@@ -1161,6 +1251,7 @@ function emptyStateView(
   const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter });
   const run = {
     "show-all": ctx.showAll,
+    "show-hidden": ctx.showHidden,
     "clear-search": ctx.clearSearch,
     "clear-min": ctx.clearMin,
   };

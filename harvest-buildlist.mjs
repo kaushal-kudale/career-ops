@@ -39,8 +39,8 @@
  * board found here is in exactly the canonical form the rest of career-ops
  * uses: EU Greenhouse and Lever boards keep their region, Ashby ids keep their
  * case, Workday boards keep their three coordinates. Gem, iCIMS, Personio and
- * Teamtailor, which scan.mjs reads but the registry does not cover, are read by
- * a small table below.
+ * Teamtailor, which scan.mjs reads, are read by a small table below, keyed on
+ * the whole tenant host (PARSED_ATS lists what comes from parseBoardUrl).
  *
  * ROBOTS AND POLITENESS
  * buildlist.xyz/robots.txt is `Allow: /` with `Disallow: /api/` for every
@@ -82,6 +82,7 @@ import { robotsAllows } from './robots-check.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { SLUG_RE } from './lib/ats-board-url.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
@@ -166,9 +167,19 @@ const ROUTE_WORDS = new Set(['api', 'embed', 'jobs', 'careers', 'www', 'null', '
 const firstLabel = (host) => host.split('.')[0];
 
 /**
- * Vendors scan.mjs reads that the employer registry (and so parseBoardUrl) does
- * not cover. Host-keyed vendors resolve the tenant from the careers_url host,
- * so the whole hostname is their board id.
+ * The ATS this script takes from parseBoardUrl. The employer registry admits
+ * more; Personio and Teamtailor keep their entries in the table below, and the
+ * others are not harvested.
+ */
+const PARSED_ATS = new Set([
+  'greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters', 'rippling', 'join',
+  'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'workday',
+]);
+
+/**
+ * Vendors scan.mjs reads that this script does not take from parseBoardUrl.
+ * Host-keyed vendors resolve the tenant from the careers_url host, so the
+ * whole hostname is their board id.
  */
 const LOCAL_VENDORS = [
   {
@@ -335,7 +346,7 @@ export function boardFromUrl(raw) {
   }
 
   const parsed = parseBoardUrl(link);
-  if (!('error' in parsed)) {
+  if (!('error' in parsed) && PARSED_ATS.has(parsed.ats)) {
     return {
       vendor: parsed.ats,
       slug: parsed.board,
@@ -460,7 +471,7 @@ export function flattenHtml(html) {
   if (typeof html !== 'string') return '';
   return decodeEntities(html
     .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]+>/g, ' '))
+    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)))
     .replace(CONTROL_CHARS, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -785,7 +796,9 @@ export function loadTrackedEntries(portalsPath) {
  */
 export function renderPortalsYaml(result, opts = {}) {
   const enabled = opts.enabled !== false;
-  const today = new Date().toISOString().slice(0, 10);
+  // The local calendar day (#3070): toISOString() is the UTC one, which west of
+  // Greenwich stamps an evening harvest with tomorrow's date.
+  const today = localToday();
   const { unique, shared } = dedupeBoards(result.resolved || []);
   let resolved = unique;
   let already = [];
@@ -884,7 +897,7 @@ function noteFor(c, sector) {
   const head = [sector, p.blurb].filter(Boolean).join('. ');
   const facts = [p.hq, p.employees && `${p.employees} staff`, p.raised && `${p.raised} raised`]
     .filter(Boolean).join(', ');
-  const tail = `via BuildList ${new Date().toISOString().slice(0, 10)}`;
+  const tail = `via BuildList ${localToday()}`;
   return oneLine([head, facts, tail].filter(Boolean).join(' — '));
 }
 
@@ -1438,8 +1451,14 @@ async function main(argv) {
   return 0;
 }
 
+// process.exitCode, not process.exit(): a run has made its requests by the
+// time main() settles, and on Windows Node 24 aborts when process.exit() runs
+// right after a request (nodejs/node#56645, the crash in #3788): it prints a
+// libuv assertion and exits with a crash code instead of the run's own. It
+// also lets a large YAML or --json result reach a pipe whole. The process ends
+// once nothing is pending.
 if (isMainModule(import.meta.url)) {
   main(process.argv.slice(2))
-    .then(code => process.exit(code))
-    .catch(err => { console.error(`harvest-buildlist: ${oneLine(err?.message ?? err)}`); process.exit(1); });
+    .then(code => { process.exitCode = code; })
+    .catch(err => { console.error(`harvest-buildlist: ${oneLine(err?.message ?? err)}`); process.exitCode = 1; });
 }
