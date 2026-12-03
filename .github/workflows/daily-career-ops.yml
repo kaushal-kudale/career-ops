@@ -53,12 +53,109 @@ jobs:
           rclone copy gdrive:reports/ ./reports/ || true
 
       - name: 6. Scan Job Boards & Check Liveness (Zero Tokens)
+        if: ${{ !cancelled() && steps.pull.outcome == 'success' }}
         run: |
-          node plugins.mjs add keenable || true
-          node plugins.mjs enable keenable --confirm || true
+          if [ ! -d plugins.local/keenable ]; then
+            node plugins.mjs add keenable --confirm
+          else
+            node plugins.mjs enable keenable --confirm
+          fi
           node scan.mjs --since 30
-          node check-liveness.mjs
-          node dedup-tracker.mjs
+          if [ -s data/applications.md ] || [ -s applications.md ]; then
+            node check-liveness.mjs --tracker --no-fallback || true
+            node dedup-tracker.mjs
+          fi
+
+      - name: 6a. Run Keenable Search for WebSearch Entries & Search Queries (Zero Tokens)
+        if: ${{ !cancelled() && steps.pull.outcome == 'success' }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import { existsSync, readFileSync } from 'node:fs';
+          import path from 'node:path';
+          import { loadYaml } from './lib/yaml-document.mjs';
+          import { getCareerOpsRoot } from './path-resolver.mjs';
+          import { loadProviders, resolveProvider } from './providers/_registry.mjs';
+          import { mergeProviderPlugins } from './plugins/_engine.mjs';
+
+          const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(getCareerOpsRoot(), 'portals.yml');
+          if (!existsSync(PORTALS_PATH)) {
+            console.log('No portals.yml found — skipping Keenable websearch.');
+            process.exit(0);
+          }
+
+          const config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
+          if (!config || typeof config !== 'object') {
+            console.log('Empty portals.yml — skipping Keenable websearch.');
+            process.exit(0);
+          }
+
+          const codeRoot = process.cwd();
+          const dataRoot = getCareerOpsRoot();
+          const providers = await loadProviders(path.join(codeRoot, 'providers'));
+          await mergeProviderPlugins(providers, { root: codeRoot, dataRoot });
+
+          const queries = [];
+          const seen = new Set();
+          const addQuery = (label, raw) => {
+            const q = typeof raw === 'string' ? raw.trim() : '';
+            if (!q || seen.has(q)) return;
+            seen.add(q);
+            queries.push({ label, query: q });
+          };
+
+          const fallbackQuery = (entry) => {
+            if (typeof entry.scan_query === 'string' && entry.scan_query.trim()) return entry.scan_query;
+            if (typeof entry.search_query === 'string' && entry.search_query.trim()) return entry.search_query;
+            if (typeof entry.careers_url === 'string' && entry.careers_url.trim()) {
+              try {
+                const u = new URL(entry.careers_url.trim());
+                const p = u.pathname.replace(/\/+$/, '');
+                return `site:${u.host}${p}`;
+              } catch {
+                return '';
+              }
+            }
+            return '';
+          };
+
+          for (const list of [config.tracked_companies, config.job_boards]) {
+            if (!Array.isArray(list)) continue;
+            for (const entry of list) {
+              if (!entry || typeof entry !== 'object') continue;
+              if (entry.enabled === false) continue;
+              if (entry.scan_method !== 'websearch') continue;
+              if (resolveProvider(entry, providers)) continue;
+              addQuery(entry.name || 'websearch', fallbackQuery(entry));
+            }
+          }
+
+          if (Array.isArray(config.search_queries)) {
+            for (const sq of config.search_queries) {
+              if (!sq || typeof sq !== 'object') continue;
+              if (sq.enabled !== true) continue;
+              addQuery(sq.name || 'search_query', sq.query);
+            }
+          }
+
+          if (queries.length === 0) {
+            console.log('No unclaimed scan_method: websearch entries or enabled search_queries found.');
+            process.exit(0);
+          }
+
+          console.log(`Running Keenable search for ${queries.length} query/queries (zero tokens)...`);
+          let failed = 0;
+          for (const { label, query } of queries) {
+            console.log(`\n→ [${label}] ${query}`);
+            try {
+              execFileSync('node', ['plugins.mjs', 'run', 'keenable', 'search', query], { stdio: 'inherit' });
+            } catch (err) {
+              failed++;
+              console.warn(`⚠️  Keenable search failed for "${label}": ${err.message}`);
+            }
+          }
+          console.log(`\nKeenable search finished: ${queries.length - failed}/${queries.length} succeeded.`);
+          EOF
 
       - name: 6b. Prune Old (>30d) & Sort pipeline.md by Posted Date
         if: ${{ !cancelled() && steps.pull.outcome == 'success' }}
