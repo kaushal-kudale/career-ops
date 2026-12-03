@@ -187,21 +187,32 @@ jobs:
               const closed = /^~~([\s\S]*?)~~/.exec(body);
               body = closed ? closed[1] : body.slice(2);
             }
-            const cells = body.split('|').map((c) => c.trim());
-            const urlIdx = cells.findIndex((c) => /^(?:https?:\/\/|local:\S)/i.test(c));
+            const cells = body.split(/\\?\|/).map((c) => c.trim());
 
-            let inlinePosted = '';
-            if (urlIdx >= 0) {
-              for (let i = urlIdx + 3; i < cells.length; i++) {
-                const pm = /^posted:\s*(\d{4}-\d{2}-\d{2})$/i.exec(cells[i]);
-                if (pm) {
-                  inlinePosted = pm[1];
-                  break;
-                }
+            let rawUrl = '';
+            for (const c of cells) {
+              const mdLink = /^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/i.exec(c);
+              if (mdLink) {
+                rawUrl = mdLink[1];
+                break;
+              }
+              const unescaped = c.replace(/\\:/g, ':');
+              if (/^(?:https?:\/\/|local:\S)/i.test(unescaped)) {
+                rawUrl = unescaped;
+                break;
               }
             }
 
-            const hist = urlIdx >= 0 ? historyByUrl.get(urlKey(cells[urlIdx])) : null;
+            let inlinePosted = '';
+            for (const c of cells) {
+              const pm = /^posted:\s*(\d{4}-\d{2}-\d{2})$/i.exec(c);
+              if (pm) {
+                inlinePosted = pm[1];
+                break;
+              }
+            }
+
+            const hist = rawUrl ? historyByUrl.get(urlKey(rawUrl)) : null;
             const postedDate = inlinePosted || hist?.postedAt || '';
             const firstSeenDate = hist?.firstSeen || '';
             const effectiveDate = postedDate || firstSeenDate;
