@@ -38,6 +38,7 @@ jobs:
           echo "$GDRIVE_SA_KEY" > /tmp/secrets/sa-key.json
 
       - name: 5. Pull Personal Inputs & State from Google Drive
+        id: pull
         env:
           RCLONE_CONFIG_GDRIVE_TYPE: drive
           RCLONE_CONFIG_GDRIVE_SCOPE: drive
@@ -54,9 +55,195 @@ jobs:
 
       - name: 6. Scan Job Boards & Check Liveness (Zero Tokens)
         run: |
-          node scan.mjs
+          node scan.mjs --since 30
           # node check-liveness.mjs
           # node dedup-tracker.mjs
+
+      - name: 6b. Prune Old (>30d) & Sort pipeline.md by Posted Date
+        if: ${{ !cancelled() && steps.pull.outcome == 'success' }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs';
+          import path from 'path';
+
+          const PIPELINE_PATH = 'data/pipeline.md';
+          const SCAN_HISTORY_PATH = 'data/scan-history.tsv';
+          const MAX_AGE_DAYS = 30;
+          const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+          const PENDING_HEADINGS = new Set([
+            'pending', 'pendientes', 'pendentes', 'offen', 'en attente', 'in attesa',
+            'in afwachting', 'afventer', 'venter', 'oczekujace', 'bekleyenler',
+            'menunggu', 'ожидающие', 'очікуючі', 'लंबित', '대기',
+          ]);
+          const OBSERVATIONAL_STATUSES = new Set([
+            'skipped_title', 'skipped_location', 'skipped_age',
+            'skipped_no_apply_control', 'skipped_content', 'skipped_visa',
+            'skipped_country_eligibility', 'skipped_experience',
+          ]);
+
+          const foldHeading = (text) =>
+            text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+          const headingTitle = (line) => {
+            const m = /^##[ \t]+(.+?)[ \t]*$/.exec(line);
+            return m ? foldHeading(m[1]) : null;
+          };
+
+          const urlKey = (raw) => {
+            const trimmed = String(raw || '').trim();
+            if (!trimmed) return '';
+            try {
+              const u = new URL(trimmed);
+              u.hash = '';
+              return u.href.replace(/\/+$/, '');
+            } catch {
+              return trimmed;
+            }
+          };
+
+          if (!existsSync(PIPELINE_PATH)) {
+            console.log('No data/pipeline.md found — skipping prune and sort.');
+            process.exit(0);
+          }
+
+          const cutoffIso = new Date(Date.now() - MAX_AGE_DAYS * 86_400_000).toISOString().slice(0, 10);
+
+          // Load scan-history.tsv as fallback for rows without an inline `posted:` label.
+          const historyByUrl = new Map();
+          if (existsSync(SCAN_HISTORY_PATH)) {
+            const histLines = readFileSync(SCAN_HISTORY_PATH, 'utf-8').split(/\r?\n/);
+            for (const line of histLines) {
+              if (!line || line.startsWith('url\t')) continue;
+              const cols = line.split('\t');
+              const rawUrl = cols[0] || '';
+              const firstSeen = (cols[1] || '').trim();
+              const status = (cols[5] || 'added').trim();
+              const postedAt = (cols[8] || '').trim();
+              if (!rawUrl || OBSERVATIONAL_STATUSES.has(status)) continue;
+
+              const key = urlKey(rawUrl);
+              if (!key) continue;
+              const prev = historyByUrl.get(key) || { postedAt: '', firstSeen: '', fromAdded: false };
+
+              if (ISO_DATE_RE.test(postedAt) && (!prev.postedAt || postedAt > prev.postedAt)) {
+                prev.postedAt = postedAt;
+              }
+              if (ISO_DATE_RE.test(firstSeen)) {
+                const isAdded = status === 'added';
+                if (isAdded) {
+                  if (!prev.fromAdded || firstSeen > prev.firstSeen) {
+                    prev.firstSeen = firstSeen;
+                    prev.fromAdded = true;
+                  }
+                } else if (!prev.fromAdded && (!prev.firstSeen || firstSeen > prev.firstSeen)) {
+                  prev.firstSeen = firstSeen;
+                }
+              }
+              historyByUrl.set(key, prev);
+            }
+          }
+
+          const raw = readFileSync(PIPELINE_PATH, 'utf-8');
+          const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+          const lines = raw.split(/\r?\n/);
+          if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+
+          const pendingIdx = lines.findIndex((l) => {
+            const title = headingTitle(l);
+            return title !== null && PENDING_HEADINGS.has(title);
+          });
+
+          if (pendingIdx === -1) {
+            console.log('No Pending section in data/pipeline.md — leaving file unchanged.');
+            process.exit(0);
+          }
+
+          let nextHeadingIdx = lines.length;
+          for (let i = pendingIdx + 1; i < lines.length; i++) {
+            if (/^##[ \t]/.test(lines[i])) {
+              nextHeadingIdx = i;
+              break;
+            }
+          }
+
+          const before = lines.slice(0, pendingIdx + 1);
+          const pendingLines = lines.slice(pendingIdx + 1, nextHeadingIdx);
+          const after = lines.slice(nextHeadingIdx);
+
+          const nonEntryLines = [];
+          const entries = [];
+          let prunedCount = 0;
+
+          for (let idx = 0; idx < pendingLines.length; idx++) {
+            const line = pendingLines[idx];
+            const cb = /^\s*-\s*\[([ xX!])\]\s*(.+)$/.exec(line);
+            if (!cb) {
+              if (line.trim()) nonEntryLines.push(line);
+              continue;
+            }
+
+            let body = cb[2];
+            if (body.startsWith('~~')) {
+              const closed = /^~~([\s\S]*?)~~/.exec(body);
+              body = closed ? closed[1] : body.slice(2);
+            }
+            const cells = body.split('|').map((c) => c.trim());
+            const urlIdx = cells.findIndex((c) => /^(?:https?:\/\/|local:\S)/i.test(c));
+
+            let inlinePosted = '';
+            if (urlIdx >= 0) {
+              for (let i = urlIdx + 3; i < cells.length; i++) {
+                const pm = /^posted:\s*(\d{4}-\d{2}-\d{2})$/i.exec(cells[i]);
+                if (pm) {
+                  inlinePosted = pm[1];
+                  break;
+                }
+              }
+            }
+
+            const hist = urlIdx >= 0 ? historyByUrl.get(urlKey(cells[urlIdx])) : null;
+            const postedDate = inlinePosted || hist?.postedAt || '';
+            const firstSeenDate = hist?.firstSeen || '';
+            const effectiveDate = postedDate || firstSeenDate;
+
+            if (effectiveDate && effectiveDate < cutoffIso) {
+              prunedCount++;
+              continue;
+            }
+
+            // Tier 2: explicit posted date (newest first)
+            // Tier 1: no posted date, but known first_seen in scan-history (newest first)
+            // Tier 0: completely undated (e.g. manually pasted URL), placed at the bottom
+            const tier = postedDate ? 2 : (firstSeenDate ? 1 : 0);
+            const sortDate = postedDate || firstSeenDate || '';
+            entries.push({ line, tier, sortDate, idx });
+          }
+
+          entries.sort((a, b) => {
+            if (a.tier !== b.tier) return b.tier - a.tier;
+            if (a.sortDate !== b.sortDate) return a.sortDate < b.sortDate ? 1 : -1;
+            return a.idx - b.idx;
+          });
+
+          const sortedBody = [];
+          if (nonEntryLines.length > 0 || entries.length > 0) {
+            sortedBody.push('');
+            sortedBody.push(...nonEntryLines);
+            sortedBody.push(...entries.map((e) => e.line));
+            if (after.length > 0) sortedBody.push('');
+          } else if (after.length > 0) {
+            sortedBody.push('');
+          }
+
+          const updated = [...before, ...sortedBody, ...after].join(eol) + eol;
+          if (updated !== raw) {
+            const tmpPath = path.join(path.dirname(PIPELINE_PATH), `.pipeline.md.tmp.${process.pid}`);
+            writeFileSync(tmpPath, updated, 'utf-8');
+            renameSync(tmpPath, PIPELINE_PATH);
+          }
+
+          console.log(`Pruned ${prunedCount} posting(s) older than ${cutoffIso}; sorted ${entries.length} pending listing(s) in ${PIPELINE_PATH}.`);
+          EOF
 
       - name: 7. Run Gemini Batch Evaluation & Tailored PDF Generation
         env:
