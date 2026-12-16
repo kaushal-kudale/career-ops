@@ -27,11 +27,12 @@ Determine the action from `$action` or the user's request:
   - `jds/`
   - `reports/`
   Missing remote items warn and continue without failing the pull.
-- **`push`** — uploads from `{DATA_ROOT}/data/` to `gdrive:data/` (only these four files):
-  - `pipeline.md`
-  - `scan-history.tsv`
-  - `scan-runs.tsv`
-  - `portal-health.tsv`
+- **`push`** — uploads from `{DATA_ROOT}/data/` to `gdrive:data/` (these four files) and `{DATA_ROOT}/portals.yml` to `gdrive:`:
+  - `data/pipeline.md`
+  - `data/scan-history.tsv`
+  - `data/scan-runs.tsv`
+  - `data/portal-health.tsv`
+  - `portals.yml`
 - **Unclear / no direction specified** — ask the user whether they want to `pull` or `push` before running anything.
 
 ## Required Credentials

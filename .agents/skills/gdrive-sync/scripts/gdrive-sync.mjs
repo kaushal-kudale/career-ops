@@ -6,7 +6,7 @@
  *   pull: copies cv.md, portals.yml, config/, data/, jds/, reports/ from gdrive:
  *         to the local data root (warns and continues if a remote item is absent).
  *   push: copies data/{pipeline.md,scan-history.tsv,scan-runs.tsv,portal-health.tsv}
- *         from the local data root to gdrive:data/.
+ *         to gdrive:data/ and portals.yml to gdrive: from the local data root.
  *
  * Authentication (service account, same as the workflow):
  *   - GDRIVE_FOLDER_ID (required)
@@ -30,7 +30,7 @@ export const USAGE = `Usage: node .agents/skills/gdrive-sync/scripts/gdrive-sync
 
 Commands:
   pull    Pull cv.md, portals.yml, config/, data/, jds/, and reports/ from Google Drive
-  push    Push data/{pipeline.md,scan-history.tsv,scan-runs.tsv,portal-health.tsv} to Google Drive
+  push    Push data/{pipeline.md,scan-history.tsv,scan-runs.tsv,portal-health.tsv} and portals.yml to Google Drive
 
 Required environment variables:
   GDRIVE_FOLDER_ID              Google Drive root folder ID
@@ -197,6 +197,15 @@ export function runPush(dataRoot, rcloneEnv) {
     ['copy', localDataDir, 'gdrive:data/', '--include', PUSH_INCLUDE_PATTERN],
     { env: rcloneEnv, stdio: 'inherit' },
   );
+
+  const portalsPath = join(dataRoot, 'portals.yml');
+  if (existsSync(portalsPath)) {
+    console.log(`Pushing ${portalsPath} -> gdrive:`);
+    execFileSync('rclone', ['copy', portalsPath, 'gdrive:'], { env: rcloneEnv, stdio: 'inherit' });
+  } else {
+    console.warn(`Warning: ${portalsPath} does not exist; skipping.`);
+  }
+
   console.log('Google Drive push finished.');
 }
 
