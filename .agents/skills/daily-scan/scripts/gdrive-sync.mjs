@@ -9,11 +9,11 @@
  * `career-ops` via `gdrive readonly ls --json`.
  *
  * Syncs:
- *   - 11 fixed-name core files (two-way newest-wins):
+ *   - 9 fixed-name core files (two-way newest-wins):
  *       cv.md, portals.yml, config/profile.yml,
- *       modes/_profile.md, modes/_custom.md, modes/_brief.md,
+ *       modes/_profile.md, modes/_custom.md,
  *       data/applications.md, data/pipeline.md, data/scan-history.tsv,
- *       data/pdf-index.tsv, data/templates/cv-template.custom.html
+ *       data/templates/cv-template.custom.html
  *   - Evaluation reports under reports/ and PDFs only under output/ (push-only
  *     by default; pass --pull-artifacts to also download them; excludes
  *     .gitkeep, *.bak*, .env*, *.tmp, and *.overflow.pdf)
@@ -52,11 +52,9 @@ export const SYNC_FILES = [
   'config/profile.yml',
   'modes/_profile.md',
   'modes/_custom.md',
-  'modes/_brief.md',
   'data/applications.md',
   'data/pipeline.md',
   'data/scan-history.tsv',
-  'data/pdf-index.tsv',
   'data/templates/cv-template.custom.html',
 ];
 

@@ -59,7 +59,7 @@ fi
 ## Workflow Summary
 
 1. **Network preflight** (`preflight.mjs`) — skips Steps 2–6 if external ATS hosts aren't reachable.
-2. **Pull from Google Drive** (`gdrive-sync.mjs`) — pulls the 11 core user files.
+2. **Pull from Google Drive** (`gdrive-sync.mjs`) — pulls the 9 core user files.
 3. **ATS scan** (`scan.mjs --since 7`) — logs to `data/last-scan.log`.
 4. **Non-ATS scan** (`scan-non-ats.mjs`) — scans skipped URLs from `data/last-scan.log`, logs to `data/last-non-ats.log`.
 5. **Evaluate & generate PDFs** — evaluates new roles in `data/pipeline.md` (`## Pending`) and generates 1-page A4 PDFs only for roles scoring `>= 3.5/5`.
