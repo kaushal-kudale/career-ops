@@ -17,14 +17,16 @@ Paste the snippet below into your project's **Setup Script** setting:
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 1. Clone (or update) the repository (main branch, latest commit only)
+# 1. Clone (or update) the repository into <owner>/<repo> (matches Antigravity's workspace path)
 REPO_URL="${CAREER_OPS_REPO_URL:-https://github.com/kaushal-kudale/career-ops.git}"
-if [ ! -d career-ops/.git ]; then
-  git clone --depth 1 --single-branch --branch main "$REPO_URL" career-ops
+REPO_PATH="$(echo "$REPO_URL" | sed -E 's#^(https?://[^/]+/|git@[^:]+:)##; s#\.git$##')"
+if [ ! -d "$REPO_PATH/.git" ]; then
+  mkdir -p "$(dirname "$REPO_PATH")"
+  git clone --depth 1 --single-branch --branch main "$REPO_URL" "$REPO_PATH"
 else
-  git -C career-ops pull --ff-only
+  git -C "$REPO_PATH" pull --ff-only
 fi
-cd career-ops
+cd "$REPO_PATH"
 
 # 2. Install Node dependencies if missing
 if [ ! -d node_modules ]; then
