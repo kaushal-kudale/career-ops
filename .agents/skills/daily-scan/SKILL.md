@@ -8,7 +8,7 @@ user-invocable: true
 
 Work from the repository root (`career-ops/`). Assumes `node_modules` and Playwright Chromium have already been installed by the project setup script (see [README.md](./README.md)). Run every step in the foreground so all output, exit codes, and errors appear directly in chat:
 
-**1. Network preflight:** Run `node .agents/skills/daily-scan/scripts/preflight.mjs --attempts 6 --interval 10`. If it exits non-zero (`NETWORK_READY=false`), external ATS domains are not yet reachable on turn 1: **skip Steps 2–6 immediately**, report the preflight failure clearly so a follow-up turn can run the workflow, and proceed to Step 7 (summary).
+**1. Network preflight:** Run `node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 180`. If it exits non-zero (`NETWORK_READY=false`), external ATS domains are not yet reachable on turn 1: **skip Steps 2–6 immediately**, report the preflight failure clearly so a follow-up turn can run the workflow, and proceed to Step 7 (summary).
 
 **2. Sync core user files from Google Drive:** Verify `gdrive auth status` and run `node .agents/skills/daily-scan/scripts/gdrive-sync.mjs` to pull the 11 core user files (`reports/` and `output/**/*.pdf` are push-only by default; pass `--pull-artifacts` only if needed). `gdrive-sync.mjs` automatically retries transient Drive API `403 RATE_LIMIT_EXCEEDED` errors with exponential backoff (`5s → 10s → 20s → 30s`, max 4 retries).
 

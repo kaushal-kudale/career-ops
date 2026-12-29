@@ -7,12 +7,12 @@
  *
  * Usage:
  *   node .agents/skills/daily-scan/scripts/preflight.mjs
- *   node .agents/skills/daily-scan/scripts/preflight.mjs --attempts 6 --interval 10
- *   node .agents/skills/daily-scan/scripts/preflight.mjs --attempts=2 --interval=2 --timeout=5000
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 180
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 180 --interval 5 --max-interval 30 --timeout 5000
  *   node .agents/skills/daily-scan/scripts/preflight.mjs --host https://boards-api.greenhouse.io/v1/boards/waabi/jobs
  *
  * Exits 0 as soon as at least one external host responds (any HTTP status, including 404).
- * Exits 1 if all attempts fail. Exits 2 on invalid CLI arguments.
+ * Exits 1 if the total wait limit expires without success. Exits 2 on invalid CLI arguments.
  */
 
 import { flagValue, validateFlags } from '../../../../lib/cli-flags.mjs';
@@ -22,33 +22,37 @@ export const DEFAULT_HOSTS = [
   'https://www.greenhouse.com/',
 ];
 
-export const DEFAULT_ATTEMPTS = 6;
-export const DEFAULT_INTERVAL_SEC = 10;
+export const DEFAULT_MAX_WAIT_SEC = 180;
+export const DEFAULT_INITIAL_INTERVAL_SEC = 5;
+export const DEFAULT_MAX_INTERVAL_SEC = 30;
 export const DEFAULT_TIMEOUT_MS = 5_000;
 
-export const USAGE = `Usage: node .agents/skills/daily-scan/scripts/preflight.mjs [--attempts N] [--interval S] [--timeout MS] [--host URL]...
+export const USAGE = `Usage: node .agents/skills/daily-scan/scripts/preflight.mjs [--max-wait S] [--interval S] [--max-interval S] [--timeout MS] [--host URL]...
 
 Check outbound DNS/HTTPS reachability against representative ATS endpoints before
-running scan.mjs / scan-non-ats.mjs. Exits 0 as soon as any host responds with an
-HTTP status (including 404). Exits 1 if all attempts fail.
+running scan.mjs / scan-non-ats.mjs using exponential backoff until the total wait
+limit expires. Exits 0 as soon as any host responds with an HTTP status (including 404).
+Exits 1 if the limit expires.
 
 Options:
-  --attempts N    Number of polling attempts (default: ${DEFAULT_ATTEMPTS})
-  --interval S    Seconds to wait between failed attempts (default: ${DEFAULT_INTERVAL_SEC})
-  --timeout MS    Per-request timeout in milliseconds (default: ${DEFAULT_TIMEOUT_MS})
-  --host URL      Target URL to probe (repeatable; overrides default ATS hosts)
-  -h, --help      Show this help message`;
+  --max-wait S       Total time limit in seconds (default: ${DEFAULT_MAX_WAIT_SEC})
+  --interval S       Initial backoff delay in seconds (default: ${DEFAULT_INITIAL_INTERVAL_SEC})
+  --max-interval S   Maximum backoff delay in seconds (default: ${DEFAULT_MAX_INTERVAL_SEC})
+  --timeout MS       Per-request timeout in milliseconds (default: ${DEFAULT_TIMEOUT_MS})
+  --host URL         Target URL to probe (repeatable; overrides default ATS hosts)
+  -h, --help         Show this help message`;
 
 export const KNOWN_FLAGS = [
-  '--attempts',
+  '--max-wait',
   '--interval',
+  '--max-interval',
   '--timeout',
   '--host',
   '--help',
   '-h',
 ];
 
-const VALUE_FLAGS = ['--attempts', '--interval', '--timeout', '--host'];
+const VALUE_FLAGS = ['--max-wait', '--interval', '--max-interval', '--timeout', '--host'];
 
 /**
  * Collect all values supplied for a repeatable value-taking flag.
@@ -95,7 +99,7 @@ function parsePositiveInt(raw, fallback, name) {
  * Parse and validate CLI arguments.
  *
  * @param {string[]} args
- * @returns {{ attempts: number, intervalSec: number, timeoutMs: number, hosts: string[] }}
+ * @returns {{ maxWaitSec: number, intervalSec: number, maxIntervalSec: number, timeoutMs: number, hosts: string[] }}
  */
 export function parseArgs(args) {
   validateFlags(args, KNOWN_FLAGS, USAGE, {
@@ -105,15 +109,9 @@ export function parseArgs(args) {
     usageExitCode: 2,
   });
 
-  const attempts = parsePositiveInt(flagValue(args, '--attempts'), DEFAULT_ATTEMPTS, '--attempts');
-  const intervalRaw = flagValue(args, '--interval');
-  let intervalSec = DEFAULT_INTERVAL_SEC;
-  if (intervalRaw !== undefined) {
-    if (!/^\d+$/.test(String(intervalRaw).trim())) {
-      throw new Error(`Invalid --interval "${intervalRaw}": expected a non-negative integer.`);
-    }
-    intervalSec = Number(intervalRaw);
-  }
+  const maxWaitSec = parsePositiveInt(flagValue(args, '--max-wait'), DEFAULT_MAX_WAIT_SEC, '--max-wait');
+  const intervalSec = parsePositiveInt(flagValue(args, '--interval'), DEFAULT_INITIAL_INTERVAL_SEC, '--interval');
+  const maxIntervalSec = parsePositiveInt(flagValue(args, '--max-interval'), DEFAULT_MAX_INTERVAL_SEC, '--max-interval');
   const timeoutMs = parsePositiveInt(flagValue(args, '--timeout'), DEFAULT_TIMEOUT_MS, '--timeout');
 
   const customHosts = collectFlagValues(args, '--host');
@@ -130,7 +128,7 @@ export function parseArgs(args) {
     }
   }
 
-  return { attempts, intervalSec, timeoutMs, hosts };
+  return { maxWaitSec, intervalSec, maxIntervalSec, timeoutMs, hosts };
 }
 
 /**
@@ -173,51 +171,68 @@ export async function checkHost(url, timeoutMs = DEFAULT_TIMEOUT_MS, fetchFn = f
 }
 
 /**
- * Poll external hosts until at least one responds or attempts are exhausted.
+ * Poll external hosts with exponential backoff until at least one responds or the total wait limit expires.
  *
  * @param {{
- *   attempts?: number,
+ *   maxWaitSec?: number,
  *   intervalSec?: number,
+ *   maxIntervalSec?: number,
  *   timeoutMs?: number,
  *   hosts?: string[],
  *   fetchFn?: typeof fetch,
  *   sleepFn?: (ms: number) => Promise<void>,
+ *   nowFn?: () => number,
  *   log?: (msg: string) => void,
  * }} [options]
- * @returns {Promise<{ ready: boolean, attempt: number, result?: { ok: true, url: string, status: number }, errors: Array<{ url: string, error: string }> }>}
+ * @returns {Promise<{ ready: boolean, attempt: number, elapsedMs: number, result?: { ok: true, url: string, status: number }, errors: Array<{ url: string, error: string }> }>}
  */
 export async function runPreflight({
-  attempts = DEFAULT_ATTEMPTS,
-  intervalSec = DEFAULT_INTERVAL_SEC,
+  maxWaitSec = DEFAULT_MAX_WAIT_SEC,
+  intervalSec = DEFAULT_INITIAL_INTERVAL_SEC,
+  maxIntervalSec = DEFAULT_MAX_INTERVAL_SEC,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   hosts = DEFAULT_HOSTS,
   fetchFn = fetch,
   sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  nowFn = () => Date.now(),
   log = console.log,
 } = {}) {
+  const startMs = nowFn();
+  const deadlineMs = startMs + maxWaitSec * 1_000;
+  const maxDelayMs = Math.max(intervalSec, maxIntervalSec) * 1_000;
+  let nextDelayMs = intervalSec * 1_000;
+  let attempt = 0;
   let lastErrors = [];
 
-  for (let attempt = 1; attempt <= attempts; attempt++) {
+  while (true) {
+    attempt++;
     lastErrors = [];
     for (const host of hosts) {
       const res = await checkHost(host, timeoutMs, fetchFn);
       if (res.ok) {
-        log(`ok: ${host} (HTTP ${res.status}, attempt ${attempt}/${attempts})`);
+        const elapsedMs = nowFn() - startMs;
+        log(`ok: ${host} (HTTP ${res.status}, attempt ${attempt}, ${(elapsedMs / 1_000).toFixed(1)}s elapsed)`);
         log('NETWORK_READY=true');
-        return { ready: true, attempt, result: res, errors: [] };
+        return { ready: true, attempt, elapsedMs, result: res, errors: [] };
       }
       log(`wait: ${host} (${res.error})`);
       lastErrors.push({ url: host, error: res.error });
     }
 
-    if (attempt < attempts && intervalSec > 0) {
-      log(`Waiting for outbound network (${attempt}/${attempts}); retrying in ${intervalSec}s...`);
-      await sleepFn(intervalSec * 1_000);
-    }
+    const remainingMs = deadlineMs - nowFn();
+    if (remainingMs <= 0) break;
+
+    const delayMs = Math.min(nextDelayMs, remainingMs);
+    log(
+      `Waiting for outbound network (attempt ${attempt}, ${(remainingMs / 1_000).toFixed(0)}s remaining); retrying in ${(delayMs / 1_000).toFixed(1)}s...`,
+    );
+    await sleepFn(delayMs);
+    nextDelayMs = Math.min(nextDelayMs * 2, maxDelayMs);
   }
 
+  const elapsedMs = nowFn() - startMs;
   log('NETWORK_READY=false');
-  return { ready: false, attempt: attempts, errors: lastErrors };
+  return { ready: false, attempt, elapsedMs, errors: lastErrors };
 }
 
 async function main() {
@@ -232,7 +247,7 @@ async function main() {
   const outcome = await runPreflight(opts);
   if (!outcome.ready) {
     console.error(
-      `Network preflight failed after ${outcome.attempt} attempt(s): external ATS hosts are unreachable. Skipping scans so the run fails fast.`,
+      `Network preflight failed after ${outcome.attempt} attempt(s) (${(outcome.elapsedMs / 1_000).toFixed(1)}s elapsed): external ATS hosts are unreachable. Skipping scans so the run fails fast.`,
     );
     process.exit(1);
   }
