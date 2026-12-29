@@ -3,12 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadYaml } from '../../../lib/yaml-document.mjs';
-import { buildTitleFilter } from '../../../title-keywords.mjs';
-import { buildLocationFilter, appendToPipeline, appendToScanHistory } from '../../../scan.mjs';
-import { localToday } from '../../../lib/local-today.mjs';
+import { loadYaml } from '../../../../lib/yaml-document.mjs';
+import { buildTitleFilter } from '../../../../title-keywords.mjs';
+import { buildLocationFilter, appendToPipeline, appendToScanHistory } from '../../../../scan.mjs';
+import { localToday } from '../../../../lib/local-today.mjs';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const logPath = join(ROOT, 'data', 'last-scan.log');
 const portalsPath = join(ROOT, 'portals.yml');
 const browserExtractPath = join(ROOT, 'browser-extract.mjs');

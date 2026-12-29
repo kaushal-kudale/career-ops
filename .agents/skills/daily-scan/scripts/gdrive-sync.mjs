@@ -19,14 +19,14 @@
  *     .gitkeep, *.bak*, .env*, *.tmp, and *.overflow.pdf)
  *
  * Note: this script and its companion daily-scan scripts live in
- * .agents/skills/daily-scan/ in the repository.
+ * .agents/skills/daily-scan/scripts/ in the repository.
  *
  * Never auto-deletes files on either side.
  *
  * Usage:
- *   node .agents/skills/daily-scan/gdrive-sync.mjs
- *   node .agents/skills/daily-scan/gdrive-sync.mjs --pull-artifacts
- *   node .agents/skills/daily-scan/gdrive-sync.mjs --dry-run
+ *   node .agents/skills/daily-scan/scripts/gdrive-sync.mjs
+ *   node .agents/skills/daily-scan/scripts/gdrive-sync.mjs --pull-artifacts
+ *   node .agents/skills/daily-scan/scripts/gdrive-sync.mjs --dry-run
  */
 
 import { spawnSync } from 'node:child_process';
@@ -38,9 +38,9 @@ import {
   utimesSync,
 } from 'node:fs';
 import { basename, dirname, join, posix } from 'node:path';
-import { hasFlag, validateFlags } from '../../../lib/cli-flags.mjs';
-import { isMainModule } from '../../../lib/is-main-module.mjs';
-import { getCareerOpsRoot } from '../../../path-resolver.mjs';
+import { hasFlag, validateFlags } from '../../../../lib/cli-flags.mjs';
+import { isMainModule } from '../../../../lib/is-main-module.mjs';
+import { getCareerOpsRoot } from '../../../../path-resolver.mjs';
 
 export const DEFAULT_FOLDER_NAME = 'career-ops';
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -64,7 +64,7 @@ const SYNC_FILE_SET = new Set(SYNC_FILES);
 
 export const SYNC_DIRS = ['reports', 'output'];
 
-export const USAGE = `Usage: node .agents/skills/daily-scan/gdrive-sync.mjs [--pull-artifacts] [--dry-run]
+export const USAGE = `Usage: node .agents/skills/daily-scan/scripts/gdrive-sync.mjs [--pull-artifacts] [--dry-run]
 
 Two-way newest-wins sync of core career-ops user files with the "career-ops"
 Google Drive folder using the Antigravity \`gdrive\` plugin CLI (never auto-deletes).

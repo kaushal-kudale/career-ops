@@ -6,17 +6,17 @@
  * `scan.mjs` sequential retries when turn 1 starts with restricted egress.
  *
  * Usage:
- *   node .agents/skills/daily-scan/preflight.mjs
- *   node .agents/skills/daily-scan/preflight.mjs --attempts 6 --interval 10
- *   node .agents/skills/daily-scan/preflight.mjs --attempts=2 --interval=2 --timeout=5000
- *   node .agents/skills/daily-scan/preflight.mjs --host https://boards-api.greenhouse.io/v1/boards/waabi/jobs
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --attempts 6 --interval 10
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --attempts=2 --interval=2 --timeout=5000
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --host https://boards-api.greenhouse.io/v1/boards/waabi/jobs
  *
  * Exits 0 as soon as at least one external host responds (any HTTP status, including 404).
  * Exits 1 if all attempts fail. Exits 2 on invalid CLI arguments.
  */
 
-import { flagValue, validateFlags } from '../../../lib/cli-flags.mjs';
-import { isMainModule } from '../../../lib/is-main-module.mjs';
+import { flagValue, validateFlags } from '../../../../lib/cli-flags.mjs';
+import { isMainModule } from '../../../../lib/is-main-module.mjs';
 
 export const DEFAULT_HOSTS = [
   'https://www.greenhouse.com/',
@@ -26,7 +26,7 @@ export const DEFAULT_ATTEMPTS = 6;
 export const DEFAULT_INTERVAL_SEC = 10;
 export const DEFAULT_TIMEOUT_MS = 5_000;
 
-export const USAGE = `Usage: node .agents/skills/daily-scan/preflight.mjs [--attempts N] [--interval S] [--timeout MS] [--host URL]...
+export const USAGE = `Usage: node .agents/skills/daily-scan/scripts/preflight.mjs [--attempts N] [--interval S] [--timeout MS] [--host URL]...
 
 Check outbound DNS/HTTPS reachability against representative ATS endpoints before
 running scan.mjs / scan-non-ats.mjs. Exits 0 as soon as any host responds with an
