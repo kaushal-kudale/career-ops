@@ -7,8 +7,8 @@
  *
  * Usage:
  *   node .agents/skills/daily-scan/scripts/preflight.mjs
- *   node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 180
- *   node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 180 --interval 5 --max-interval 30 --timeout 5000
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 300
+ *   node .agents/skills/daily-scan/scripts/preflight.mjs --max-wait 300 --interval 5 --max-interval 30 --timeout 5000
  *   node .agents/skills/daily-scan/scripts/preflight.mjs --host https://boards-api.greenhouse.io/v1/boards/waabi/jobs
  *
  * Exits 0 as soon as at least one external host responds (any HTTP status, including 404).
@@ -22,7 +22,7 @@ export const DEFAULT_HOSTS = [
   'https://www.greenhouse.com/',
 ];
 
-export const DEFAULT_MAX_WAIT_SEC = 180;
+export const DEFAULT_MAX_WAIT_SEC = 300;
 export const DEFAULT_INITIAL_INTERVAL_SEC = 5;
 export const DEFAULT_MAX_INTERVAL_SEC = 30;
 export const DEFAULT_TIMEOUT_MS = 5_000;
