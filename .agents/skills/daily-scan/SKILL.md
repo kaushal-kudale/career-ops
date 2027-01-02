@@ -16,7 +16,7 @@ Work from the repository root (`career-ops/`). Assumes `node_modules` and Playwr
 
 **4. Non-ATS scan:** Run `set -o pipefail && node .agents/skills/daily-scan/scripts/scan-non-ats.mjs 2>&1 | tee data/last-non-ats.log`.
 
-**5. Evaluate & generate PDFs:** Check `## Pending` in `data/pipeline.md`. Only if there are new roles in `## Pending`: evaluate them against `cv.md`, `modes/_profile.md`, and `modes/_custom.md`, write evaluation reports to `reports/`, and generate 1-page A4 PDF resumes using `cv.template: custom` (`node generate-pdf.mjs`) only for roles scoring >= 3.5/5 (never auto-apply or submit anything).
+**5. Evaluate & generate PDFs:** Check `## Pending` in `data/pipeline.md`. Only if there are new roles in `## Pending`: evaluate them against `cv.md`, `modes/_profile.md`, and `modes/_custom.md`, write evaluation reports to `reports/`, and generate 1-page PDF resumes using `cv.template: custom` (`node generate-pdf.mjs`) only for roles scoring >= 3.5/5 (never auto-apply or submit anything).
 
 **6. Push back to Drive:** Run `node .agents/skills/daily-scan/scripts/gdrive-sync.mjs` to push updated tracker data, newly generated reports, and generated PDFs (`output/**/*.pdf` only) back to Google Drive.
 

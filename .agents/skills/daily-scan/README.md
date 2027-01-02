@@ -1,6 +1,6 @@
 # Daily Scan Skill (`/daily-scan`)
 
-Automates the daily `career-ops` workflow: network preflight, Google Drive sync, ATS & non-ATS portal scanning, role evaluation, tailored 1-page A4 PDF generation, and pushing results back to Google Drive.
+Automates the daily `career-ops` workflow: network preflight, Google Drive sync, ATS & non-ATS portal scanning, role evaluation, tailored 1-page PDF generation, and pushing results back to Google Drive.
 
 ## Prerequisites
 
@@ -62,6 +62,6 @@ fi
 2. **Pull from Google Drive** (`gdrive-sync.mjs`) — pulls the 9 core user files.
 3. **ATS scan** (`scan.mjs --since 7`) — logs to `data/last-scan.log`.
 4. **Non-ATS scan** (`scan-non-ats.mjs`) — scans skipped URLs from `data/last-scan.log`, logs to `data/last-non-ats.log`.
-5. **Evaluate & generate PDFs** — evaluates new roles in `data/pipeline.md` (`## Pending`) and generates 1-page A4 PDFs only for roles scoring `>= 3.5/5`.
+5. **Evaluate & generate PDFs** — evaluates new roles in `data/pipeline.md` (`## Pending`) and generates 1-page PDFs only for roles scoring `>= 3.5/5`.
 6. **Push back to Google Drive** (`gdrive-sync.mjs`) — pushes updated tracker files, `reports/`, and `output/**/*.pdf`.
 7. **Summarize** — reports results, counts, errors, and scores.
