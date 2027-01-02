@@ -16,8 +16,8 @@ Work from the repository root (`career-ops/`). Assumes `node_modules` and Playwr
 
 **4. Non-ATS scan:** Run `set -o pipefail && node .agents/skills/daily-scan/scripts/scan-non-ats.mjs 2>&1 | tee data/last-non-ats.log`.
 
-**5. Evaluate & generate PDFs:** Check `## Pending` in `data/pipeline.md`. Only if there are new roles in `## Pending`: evaluate them against `cv.md`, `modes/_profile.md`, and `modes/_custom.md`, write evaluation reports to `reports/`, and generate 1-page PDF resumes using `cv.template: custom` (`node generate-pdf.mjs`) only for roles scoring >= 3.5/5 (never auto-apply or submit anything).
+**5. Evaluate & generate PDFs:** Check `## Pending` in `data/pipeline.md`. Only if there are new roles in `## Pending`: evaluate them against `cv.md`, `modes/_profile.md`, and `modes/_custom.md`, write evaluation reports to `reports/`, and generate 1-page PDF resumes named `output/{NNN}-{company}-{role}-cv-YYYY-MM-DD.pdf` using `cv.template: custom` (`node generate-pdf.mjs`) only for roles scoring >= 3.5/5 (never auto-apply or submit anything).
 
-**6. Push back to Drive:** Run `node .agents/skills/daily-scan/scripts/gdrive-sync.mjs` to push updated tracker data, newly generated reports, and generated PDFs (`output/**/*.pdf` only) back to Google Drive.
+**6. Push back to Drive:** Run `node .agents/skills/daily-scan/scripts/gdrive-sync.mjs` to push updated tracker data, newly generated reports, and generated PDFs (`output/**/*.pdf` only) back to Google Drive, and automatically rewrite `PDF`/`Report` columns in `data/applications.md` to clickable Drive links.
 
 **7. Summarize:** Report network preflight result (`NETWORK_READY` + attempts), Drive pull counts, ATS scan exit code + new roles (`data/last-scan.log`), non-ATS scan summary + any failed companies (`data/last-non-ats.log`), evaluations/scores, PDFs generated, and final Drive push counts.

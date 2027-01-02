@@ -34,8 +34,10 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   statSync,
   utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, posix } from 'node:path';
 import { hasFlag, validateFlags } from '../../../../lib/cli-flags.mjs';
@@ -502,6 +504,84 @@ function fetchRemoteModifiedMs(fileId, execFn) {
 }
 
 /**
+ * Build a map of 3-digit report number -> most recently modified Drive file ID
+ * for files directly under `reports/` or `output/`.
+ *
+ * @param {Map<string, { id: string, name: string, modifiedMs: number, size: number, parentId: string }>} remoteFiles
+ * @param {'reports'|'output'} prefix
+ * @returns {Map<string, string>}
+ */
+function buildArtifactIdMap(remoteFiles, prefix) {
+  const best = new Map();
+  const re = new RegExp(`^${prefix}/(\\d{3})-`);
+  for (const [relPath, meta] of remoteFiles) {
+    const match = relPath.match(re);
+    if (!match || !meta?.id) continue;
+    if (prefix === 'output' && !relPath.toLowerCase().endsWith('.pdf')) continue;
+    const key = match[1];
+    const prev = best.get(key);
+    if (!prev || (meta.modifiedMs || 0) >= prev.modifiedMs) {
+      best.set(key, { id: meta.id, modifiedMs: meta.modifiedMs || 0 });
+    }
+  }
+  return new Map([...best.entries()].map(([k, v]) => [k, v.id]));
+}
+
+/**
+ * Rewrite `PDF` and `Report` columns in data/applications.md to clickable
+ * Google Drive links (`[✅](driveUrl)` and `[NNN](driveUrl)`).
+ *
+ * @param {string} dataRoot
+ * @param {Map<string, { id: string, name: string, modifiedMs: number, size: number, parentId: string }>} remoteFiles
+ * @returns {{ changed: boolean, updatedReports: number, updatedPdfs: number }}
+ */
+export function rewriteApplicationDriveLinks(dataRoot, remoteFiles) {
+  const appPath = join(dataRoot, 'data', 'applications.md');
+  if (!existsSync(appPath)) return { changed: false, updatedReports: 0, updatedPdfs: 0 };
+
+  const reportByNum = buildArtifactIdMap(remoteFiles, 'reports');
+  const pdfByNum = buildArtifactIdMap(remoteFiles, 'output');
+  const driveUrl = (id) => `https://drive.google.com/file/d/${id}/view`;
+
+  const raw = readFileSync(appPath, 'utf8');
+  let updatedReports = 0;
+  let updatedPdfs = 0;
+
+  const updated = raw.split('\n').map((line) => {
+    if (!line.startsWith('|')) return line;
+    const cols = line.split('|');
+    if (cols.length !== 12) return line;
+    const num = Number((cols[1] || '').trim());
+    if (!Number.isInteger(num) || num <= 0) return line;
+    const key = String(num).padStart(3, '0');
+
+    const reportId = reportByNum.get(key);
+    if (reportId) {
+      const nextReport = ` [${key}](${driveUrl(reportId)}) `;
+      if (cols[8] !== nextReport) {
+        cols[8] = nextReport;
+        updatedReports++;
+      }
+    }
+
+    const pdfId = pdfByNum.get(key);
+    if (cols[7].includes('✅') && pdfId) {
+      const nextPdf = ` [✅](${driveUrl(pdfId)}) `;
+      if (cols[7] !== nextPdf) {
+        cols[7] = nextPdf;
+        updatedPdfs++;
+      }
+    }
+
+    return cols.join('|');
+  }).join('\n');
+
+  if (updated === raw) return { changed: false, updatedReports: 0, updatedPdfs: 0 };
+  writeFileSync(appPath, updated);
+  return { changed: true, updatedReports, updatedPdfs };
+}
+
+/**
  * Run a safe sync between Google Drive (`rootFolderId`) and `dataRoot`.
  * Core files sync both ways; reports/ and output/ are push-only unless pullArtifacts is true.
  *
@@ -557,6 +637,8 @@ export function runSync(
       execFn(['mutate', 'update', item.id, item.absPath]);
       const remoteMs = fetchRemoteModifiedMs(item.id, execFn);
       alignLocalMtime(item.absPath, remoteMs);
+      const prev = remoteFiles.get(item.relPath);
+      if (prev) remoteFiles.set(item.relPath, { ...prev, modifiedMs: remoteMs });
       log(`  updated ${item.relPath} (in-place)`);
     }
     for (const item of plan.toUpload) {
@@ -570,7 +652,35 @@ export function runSync(
       const createdId = parseCreatedId(out);
       const remoteMs = fetchRemoteModifiedMs(createdId, execFn);
       alignLocalMtime(item.absPath, remoteMs);
+      remoteFiles.set(item.relPath, {
+        id: createdId,
+        name: basename(item.relPath),
+        modifiedMs: remoteMs,
+        size: 0,
+        parentId,
+      });
       log(`  uploaded ${item.relPath} (new)`);
+    }
+  }
+
+  if (!dryRun) {
+    const linkRes = rewriteApplicationDriveLinks(dataRoot, remoteFiles);
+    if (linkRes.changed) {
+      const appAbsPath = join(dataRoot, 'data', 'applications.md');
+      const existingApp = remoteFiles.get('data/applications.md');
+      if (existingApp) {
+        execFn(['mutate', 'update', existingApp.id, appAbsPath]);
+        const remoteMs = fetchRemoteModifiedMs(existingApp.id, execFn);
+        alignLocalMtime(appAbsPath, remoteMs);
+        log(`  updated data/applications.md Drive links (${linkRes.updatedReports} reports, ${linkRes.updatedPdfs} PDFs)`);
+      } else {
+        const parentId = ensureRemoteFolder('data', folders, execFn);
+        const out = execFn(['mutate', 'upload', appAbsPath, '--parent', parentId]);
+        const createdId = parseCreatedId(out);
+        const remoteMs = fetchRemoteModifiedMs(createdId, execFn);
+        alignLocalMtime(appAbsPath, remoteMs);
+        log(`  uploaded data/applications.md with Drive links (${linkRes.updatedReports} reports, ${linkRes.updatedPdfs} PDFs)`);
+      }
     }
   }
 
