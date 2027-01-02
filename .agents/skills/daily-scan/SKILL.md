@@ -18,6 +18,6 @@ Work from the repository root (`career-ops/`). Assumes `node_modules` and Playwr
 
 **5. Evaluate & generate PDFs:** Check `## Pending` in `data/pipeline.md`. Only if there are new roles in `## Pending`: evaluate them against `cv.md`, `modes/_profile.md`, and `modes/_custom.md`, write evaluation reports to `reports/`, and generate 1-page PDF resumes named `output/{NNN}-{company}-{role}-cv-YYYY-MM-DD.pdf` using `cv.template: custom` (`node generate-pdf.mjs`) only for roles scoring >= 3.5/5 (never auto-apply or submit anything).
 
-**6. Push back to Drive:** Run `node .agents/skills/daily-scan/scripts/gdrive-sync.mjs` to push updated tracker data, newly generated reports, and generated PDFs (`output/**/*.pdf` only) back to Google Drive, and automatically rewrite `PDF`/`Report` columns in `data/applications.md` to clickable Drive links.
+**6. Push back to Drive:** Run `node .agents/skills/daily-scan/scripts/gdrive-sync.mjs` to push updated tracker data, newly generated reports, and generated PDFs (`output/**/*.pdf` only) back to Google Drive, automatically rewrite `PDF`/`Report` columns in `data/applications.md` to clickable Drive links, and sort rows descending (`Date ↓ → Score ↓ → # ↓`).
 
 **7. Summarize:** Report network preflight result (`NETWORK_READY` + attempts), Drive pull counts, ATS scan exit code + new roles (`data/last-scan.log`), non-ATS scan summary + any failed companies (`data/last-non-ats.log`), evaluations/scores, PDFs generated, and final Drive push counts.

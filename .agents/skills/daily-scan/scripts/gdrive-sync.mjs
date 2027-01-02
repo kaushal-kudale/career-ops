@@ -582,6 +582,82 @@ export function rewriteApplicationDriveLinks(dataRoot, remoteFiles) {
 }
 
 /**
+ * Sort data rows of the main `# | Date | ... | Score | ...` table in
+ * data/applications.md in descending order: Date desc -> Score desc -> # desc.
+ * Leaves non-table text, header, separator, and trailing notes untouched.
+ *
+ * @param {string} dataRoot
+ * @returns {{ changed: boolean, rowCount: number }}
+ */
+export function sortApplicationRowsDesc(dataRoot) {
+  const appPath = join(dataRoot, 'data', 'applications.md');
+  if (!existsSync(appPath)) return { changed: false, rowCount: 0 };
+
+  const raw = readFileSync(appPath, 'utf8');
+  const lines = raw.split('\n');
+  const sepRe = /^\|(?:\s*:?-+:?\s*\|)+\s*$/;
+
+  let headerIdx = -1;
+  let numCol = -1;
+  let dateCol = -1;
+  let scoreCol = -1;
+
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (!lines[i].startsWith('|') || !sepRe.test(lines[i + 1])) continue;
+    const headers = lines[i].split('|').map((s) => s.trim().toLowerCase());
+    const nIdx = headers.indexOf('#');
+    const dIdx = headers.indexOf('date');
+    const sIdx = headers.indexOf('score');
+    if (nIdx !== -1 && dIdx !== -1 && sIdx !== -1) {
+      headerIdx = i;
+      numCol = nIdx;
+      dateCol = dIdx;
+      scoreCol = sIdx;
+      break;
+    }
+  }
+
+  if (headerIdx === -1) return { changed: false, rowCount: 0 };
+
+  const start = headerIdx + 2;
+  let end = start;
+  while (end < lines.length && lines[end].startsWith('|')) end++;
+  const rowCount = end - start;
+  if (rowCount <= 1) return { changed: false, rowCount };
+
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const decorated = lines.slice(start, end).map((line, idx) => {
+    const cols = line.split('|');
+    const dateRaw = (cols[dateCol] || '').trim();
+    const date = isoDateRe.test(dateRaw) ? dateRaw : '';
+    const parsedScore = parseFloat((cols[scoreCol] || '').trim());
+    const score = Number.isNaN(parsedScore) ? -Infinity : parsedScore;
+    const parsedNum = parseInt((cols[numCol] || '').trim(), 10);
+    const num = Number.isNaN(parsedNum) ? -Infinity : parsedNum;
+    return { line, idx, date, score, num };
+  });
+
+  decorated.sort((a, b) => {
+    if (a.date !== b.date) {
+      if (!a.date) return 1;
+      if (!b.date) return -1;
+      return b.date.localeCompare(a.date);
+    }
+    if (a.score !== b.score) return b.score - a.score;
+    if (a.num !== b.num) return b.num - a.num;
+    return a.idx - b.idx;
+  });
+
+  const sorted = decorated.map((d) => d.line);
+  const unchanged = sorted.every((line, i) => line === lines[start + i]);
+  if (unchanged) return { changed: false, rowCount };
+
+  lines.splice(start, rowCount, ...sorted);
+  writeFileSync(appPath, lines.join('\n'));
+  return { changed: true, rowCount };
+}
+
+/**
  * Run a safe sync between Google Drive (`rootFolderId`) and `dataRoot`.
  * Core files sync both ways; reports/ and output/ are push-only unless pullArtifacts is true.
  *
@@ -665,21 +741,26 @@ export function runSync(
 
   if (!dryRun) {
     const linkRes = rewriteApplicationDriveLinks(dataRoot, remoteFiles);
-    if (linkRes.changed) {
+    const sortRes = sortApplicationRowsDesc(dataRoot);
+    if (linkRes.changed || sortRes.changed) {
+      const notes = [];
+      if (linkRes.changed) notes.push(`${linkRes.updatedReports} reports, ${linkRes.updatedPdfs} PDFs linked`);
+      if (sortRes.changed) notes.push(`sorted ${sortRes.rowCount} rows desc (Date/Score/#)`);
+      const summary = notes.join('; ');
       const appAbsPath = join(dataRoot, 'data', 'applications.md');
       const existingApp = remoteFiles.get('data/applications.md');
       if (existingApp) {
         execFn(['mutate', 'update', existingApp.id, appAbsPath]);
         const remoteMs = fetchRemoteModifiedMs(existingApp.id, execFn);
         alignLocalMtime(appAbsPath, remoteMs);
-        log(`  updated data/applications.md Drive links (${linkRes.updatedReports} reports, ${linkRes.updatedPdfs} PDFs)`);
+        log(`  updated data/applications.md (${summary})`);
       } else {
         const parentId = ensureRemoteFolder('data', folders, execFn);
         const out = execFn(['mutate', 'upload', appAbsPath, '--parent', parentId]);
         const createdId = parseCreatedId(out);
         const remoteMs = fetchRemoteModifiedMs(createdId, execFn);
         alignLocalMtime(appAbsPath, remoteMs);
-        log(`  uploaded data/applications.md with Drive links (${linkRes.updatedReports} reports, ${linkRes.updatedPdfs} PDFs)`);
+        log(`  uploaded data/applications.md (${summary})`);
       }
     }
   }
